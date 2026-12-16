@@ -25,7 +25,12 @@
   // The deployed version id and time, shown on the console's Ops page.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // Cleanup, hourly. Each run is bounded (src/env.ts cleanupBatch, cleanupRounds) and logs backlog: true if it stopped early.
-  "triggers": { "crons": ["17 * * * *"] }
+  "triggers": { "crons": ["17 * * * *"] },
+  // Private DMZ defaults: no update beacon, and remote imports stay denied unless an allowlist is set.
+  "vars": {
+    "THREADPACKET_UPDATE_CHECK": "off",
+    "IMPORT_HOST_ALLOWLIST": ""
+  }
   // No "vars": every setting has a default in the code, so the Deploy to Cloudflare button asks for nothing but
   // the THREADPACKET_SETUP_CODE secret (a variable listed here, even empty, becomes a required field there).
   // Optional variables, set under "vars" or in the dashboard, documented in docs/DEPLOY.md:
