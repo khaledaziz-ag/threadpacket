@@ -149,7 +149,7 @@ export function configFrom(env: Env, requestOrigin = ""): Config {
     teamStorageBytes: control ? 256 * 1024 * 1024 : 0,
     serviceStorageBytes: control ? 8 * 1024 * 1024 * 1024 : 0,
     teamsPerIpPerDay: control ? 5 : 0,
-    clientRegistrationsPerHour: control ? 1000 : 0,
+    clientRegistrationsPerHour: control ? 1000 : 60,
     signupsOpen: !(control && (env.THREADPACKET_SIGNUPS ?? "").trim().toLowerCase() === "closed"),
     publicUrl,
     mcpResource,

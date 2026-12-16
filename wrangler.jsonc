@@ -32,7 +32,7 @@
   //   PUBLIC_URL                 public origin without a trailing slash; empty = the origin each request came to.
   //   THREADPACKET_ENV           "dev" honours DEV_TOKENS for local wrangler dev; anything else is production.
   //   MAX_ATTACHMENT_BYTES       bound on one file, default 26214400 (25 MiB).
-  //   IMPORT_HOST_ALLOWLIST      limit server-side imports of host file URLs (ChatGPT files) to these hosts; empty = any public host.
+  //   IMPORT_HOST_ALLOWLIST      host allowlist for server-side imports of host file URLs; empty = imports disabled.
   //   THREADPACKET_UPDATE_CHECK  "off" turns off the daily update check (README, "Update check").
   //   FILE_STORE                 "kv" (default) or "r2": the file store; unset picks R2 if a bucket is bound, else KV.
 }

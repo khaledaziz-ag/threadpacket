@@ -134,7 +134,7 @@ Set `THREADPACKET_SETUP_CODE` to any 12+ character secret (for example from a pa
 - **Scoped packet and file access:** Packets are visible only to the sender, named recipient, or team members (for `to: "team"`). Everyone else receives "not found". Only the sender can revoke a team packet. File download URLs last 10 minutes and re-verify packet access on every fetch.
 - **Web sessions and CSRF:** `/login` sets `__Host-threadpacket-session` (`HttpOnly`, `SameSite=Strict`), stored in D1 as hashes only. Admin routes verify the admin grant on every request, and forms validate `Origin` plus a per-session CSRF token.
 - **One-time invites and revocation:** Invitation links expire after 7 days and require a button click to claim so link previews cannot burn them. Claiming one signs that browser in, so a packet already sent to the invitee opens right away. Resetting a code or removing a member immediately revokes their active tokens and sessions.
-- **Server-side file imports:** Remote file imports (such as ChatGPT attachments) refuse redirects, bound size, never log signed URLs, and can be restricted via `IMPORT_HOST_ALLOWLIST`.
+- **Server-side file imports:** Remote file imports (such as ChatGPT attachments) are disabled unless `IMPORT_HOST_ALLOWLIST` names the allowed hosts; they refuse redirects, bound size, and never log signed URLs.
 - **Rate limiting:** Sign-in attempts are limited per address. The hosted service limits each signed-in person to 120 requests a minute on `/mcp` and `/v1`, and a private server does the same once you bind `MEMBER_LIMITER` (see [Operations](docs/DEPLOY.md#operations)). `/mcp` has no per-IP limit, because claude.ai and ChatGPT call it from shared servers.
 
 ## Update check

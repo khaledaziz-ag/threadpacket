@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import worker from "../src/index";
+import { configFrom } from "../src/env";
 import { ORIGIN, PNG, token } from "./helpers";
 
 /**
@@ -159,7 +160,8 @@ describe("sign-up limits", () => {
 });
 
 describe("assistant registrations", () => {
-  it("the hosted service registers at most 1,000 assistants an hour", async () => {
+  it("caps assistant registrations: 1,000/hour on the hosted service and 60/hour on a private install", async () => {
+    expect(configFrom(env).clientRegistrationsPerHour).toBe(60);
     const at = new Date().toISOString();
     const ids = Array.from({ length: 1000 }, (_, i) => `client_flood${uid()}${i}`);
     await env.DB.batch(ids.map((id) => env.DB.prepare("INSERT INTO oauth_clients (client_id, redirect_uris, client_name, created_at) VALUES (?, '[]', 'x', ?)").bind(id, at)));
@@ -170,7 +172,7 @@ describe("assistant registrations", () => {
       expect(refused.status).toBe(429);
       expect(refused.headers.get("retry-after")).toBe("600");
       expect(await refused.json()).toMatchObject({ error: "temporarily_unavailable" });
-      expect((await register(env)).status).toBe(201);
+      expect((await register(env)).status).toBe(429);
     } finally {
       await env.DB.prepare("DELETE FROM oauth_clients WHERE client_id LIKE 'client_flood%'").run();
     }

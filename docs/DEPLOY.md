@@ -126,7 +126,7 @@ By default `PUBLIC_URL` is unset and the Worker uses the request's origin as its
 | `PUBLIC_URL` | Pin one public HTTPS origin, with no trailing slash, when using several addresses. Changing it signs assistants out. |
 | `FILE_STORE` | Select `kv` or `r2`. |
 | `MAX_ATTACHMENT_BYTES` | Per-file limit, default 25 MiB. |
-| `IMPORT_HOST_ALLOWLIST` | Limit server-side file imports (ChatGPT attachments) to these hosts, comma-separated, `*.` for subdomains. Empty: any public HTTPS host. |
+| `IMPORT_HOST_ALLOWLIST` | Host allowlist for server-side file imports (ChatGPT attachments), comma-separated, `*.` for subdomains. Empty: remote imports disabled. |
 | `THREADPACKET_UPDATE_CHECK=off` | Disable the daily update check. |
 | `THREADPACKET_ENV=dev` | Local development only, never production. |
 

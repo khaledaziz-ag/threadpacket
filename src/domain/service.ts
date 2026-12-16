@@ -855,9 +855,12 @@ export class ThreadpacketService {
     if (rawHost !== host || ipLike || host === "localhost" || rebind || !host.includes(".") || (selfHost && host === selfHost)) {
       throw new ThreadpacketError("import_rejected", "download_url host must be a public DNS name");
     }
-    // Any public host by default. IMPORT_HOST_ALLOWLIST, when set, limits imports to the hosts it names.
+    // Deny by default: remote imports are disabled until IMPORT_HOST_ALLOWLIST names the allowed hosts.
     const allow = this.cfg.importHostAllowlist;
-    if (allow.length && !allow.some((a) => host === a || (a.startsWith("*.") && host.endsWith(a.slice(1))))) {
+    if (!allow.length) {
+      throw new ThreadpacketError("import_rejected", "download_url rejected: IMPORT_HOST_ALLOWLIST is not configured");
+    }
+    if (!allow.some((a) => host === a || (a.startsWith("*.") && host.endsWith(a.slice(1))))) {
       throw new ThreadpacketError("import_rejected", `download_url host ${host} is not in IMPORT_HOST_ALLOWLIST`);
     }
     return url;

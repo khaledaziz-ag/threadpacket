@@ -191,9 +191,17 @@ describe("imports and the send they belong to", () => {
     expect(rows.map((r) => [r.state, r.fail_reason])).toEqual([["failed", "download failed"]]);
   });
 
-  it("imports come from any public host unless IMPORT_HOST_ALLOWLIST names others, and then the host is not contacted", async () => {
+  it("refuses remote imports by default, and contacts only hosts named in IMPORT_HOST_ALLOWLIST", async () => {
     route("/dl/any", 200, PDF);
-    const open = await svcWith().sendWithImports(owner(), input(), [{ download_url: `${HOST}/dl/any`, file_id: "f-any" }], "openai");
+    const denied = await svcWith({ IMPORT_HOST_ALLOWLIST: "" })
+      .sendWithImports(owner(), input(), [{ download_url: `${HOST}/dl/any`, file_id: "f-any" }], "openai")
+      .catch((e) => e);
+    expect(denied).toMatchObject({ code: "import_rejected" });
+    expect(denied.message).toContain("IMPORT_HOST_ALLOWLIST is not configured");
+    expect(hits.get(`${HOST}/dl/any`)).toBeUndefined();
+
+    const open = await svcWith({ IMPORT_HOST_ALLOWLIST: "files.host-example.com" })
+      .sendWithImports(owner(), input(), [{ download_url: `${HOST}/dl/any`, file_id: "f-any" }], "openai");
     expect(open.attachments[0]).toMatchObject({ mime_type: "application/pdf", state: "ready" });
 
     route("/dl/limited", 200, PDF);

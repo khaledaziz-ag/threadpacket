@@ -24,6 +24,7 @@ export default defineConfig(async () => {
             OAUTH_SIGNING_JWK: JSON.stringify(privateJwk),
             THREADPACKET_ENV: "production",
             MAX_ATTACHMENT_BYTES: String(1024 * 1024),
+            IMPORT_HOST_ALLOWLIST: "files.host-example.com",
             // The suite must not reach the network: the daily update check is off unless a test turns it on.
             THREADPACKET_UPDATE_CHECK: "off",
           },
