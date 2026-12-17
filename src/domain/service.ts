@@ -7,6 +7,7 @@ import { ThreadpacketError } from "./errors";
 import { declaredUploadType, detectType } from "./filetypes";
 import { base64url, newAttachmentId, newPacketId, newTicketToken, nowIso, plusMs, sha256Hex } from "./ids";
 import { handleOf, isTeam, qualify, shownRecipient, teamOf, tenantOf } from "./tenant";
+import { isFleetBridge } from "./policy";
 
 export interface SendInput {
   title: string;
@@ -333,7 +334,8 @@ export class ThreadpacketService {
     }
 
     const now = new Date();
-    const hours = input.expires_in_hours ?? this.cfg.defaultExpiryHours;
+    // The fleet bridge is an unmanned integration: its packets expire in a week unless it says otherwise.
+    const hours = input.expires_in_hours ?? (isFleetBridge(owner) ? this.cfg.fleetBridgeDefaultExpiryHours : this.cfg.defaultExpiryHours);
     const packet: PacketRow = {
       id: newPacketId(),
       owner,
@@ -394,7 +396,7 @@ export class ThreadpacketService {
       const mates = (await this.repo.listTenantMembers(tenantOf(owner))).filter((m) => m !== owner).map(handleOf);
       const said = to?.trim() ?? "";
       const invite = (await this.repo.isAdmin(owner))
-        ? `If "${said}" is someone new, ask the user whether to invite them. Only if they agree: call threadpacket_invite, send this packet again to the new username, and give the user the invitation link to forward. Opening it shows them this packet in their browser, with no assistant needed.`
+        ? `If "${said}" is someone new, ask the user whether to invite them. Only if they agree: invite them in the console (Members page), then send this packet again to the new username, and give the user the invitation link to forward. Opening it shows them this packet in their browser, with no assistant needed.`
         : `If "${said}" is someone new, only the team's admin can invite them: tell the user to ask their admin.`;
       throw new ThreadpacketError(
         "invalid_input",
@@ -631,7 +633,16 @@ export class ThreadpacketService {
    */
   private async checkStorage(owner: string, adding: number): Promise<void> {
     const mib = (n: number) => `${Math.ceil(n / 1048576)} MiB`;
-    const { teamStorageBytes: team, serviceStorageBytes: service } = this.cfg;
+    const { teamStorageBytes: team, serviceStorageBytes: service, accountStorageBytes: account } = this.cfg;
+    if (account > 0) {
+      const used = await this.repo.ownerLiveBytes(owner, nowIso());
+      if (used + adding > account) {
+        throw new ThreadpacketError(
+          "quota_exceeded",
+          `your files take ${mib(used)} of the ${mib(account)} one account may keep${adding > 1 ? `, and this file needs ${mib(adding)}` : ""}. Space comes back when packets expire or are revoked, or when you remove unsent files in Packets`,
+        );
+      }
+    }
     if (team > 0) {
       const used = await this.repo.teamLiveBytes(tenantOf(owner), nowIso());
       if (used + adding > team) {

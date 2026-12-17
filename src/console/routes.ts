@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Variables } from "../app";
 import type { Env } from "../env";
-import { codeRecord, constantTimeEqual, isValidHandle, isValidIdentity, isValidNewHandle, newAccessCode, normalizeHandle } from "../auth/builtin";
+import { codeRecord, constantTimeEqual, isValidHandle, isValidIdentity, isValidNewHandle, newAccessCode, normalizeHandle, rotateSigningKey } from "../auth/builtin";
 import { handleOf, isValidTenant, qualify, tenantOf } from "../domain/tenant";
 import { runCleanup } from "../cleanup";
 import { base64url, nowIso, sha256Hex } from "../domain/ids";
@@ -391,7 +391,7 @@ export function consoleRoutes(): Hono<{ Bindings: Env; Variables: ConsoleVariabl
   app.use("/console/ops/*", async (c, next) => (tenantOfSession(c.get("session")) ? redirect("/console/overview") : next()));
   app.get("/console/ops", async (c) => {
     const did = c.req.query("did");
-    const note = did === "cleanup" ? "Cleanup ran. Its result is the first row under Cleanup." : did === "cleanup_failed" ? "Cleanup failed. The error is the first row under Cleanup." : null;
+    const note = did === "cleanup" ? "Cleanup ran. Its result is the first row under Cleanup." : did === "cleanup_failed" ? "Cleanup failed. The error is the first row under Cleanup." : did === "key_rotated" ? "A new signing key is in use. Access tokens issued with the old key stop working at their next check." : did === "key_fixed" ? "This server uses a fixed OAUTH_SIGNING_JWK: replace that secret and redeploy to rotate." : null;
     return html(opsPage(vw(c), c.get("cfg"), await ops(c.env, c.get("cfg")), note));
   });
 
@@ -404,6 +404,13 @@ export function consoleRoutes(): Hono<{ Bindings: Env; Variables: ConsoleVariabl
     }
     await audit(c.env.DB, s, "cleanup");
     return redirect("/console/ops?did=cleanup");
+  });
+
+  app.post("/console/ops/rotate-signing-key", async (c) => {
+    const s = c.get("session");
+    const result = await rotateSigningKey(c.env.DB, c.get("cfg"));
+    await audit(c.env.DB, s, "signing_key_rotate", result.kid ? { member: result.kid } : {});
+    return redirect(`/console/ops?did=${result.rotated ? "key_rotated" : "key_fixed"}`);
   });
 
   return app;

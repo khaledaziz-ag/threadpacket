@@ -9,7 +9,8 @@ import { ORIGIN, PNG, token } from "./helpers";
  * whole service, teams per address per day, assistant registrations per hour, a per-person request limit, and a
  * switch that pauses sign-up.
  */
-const ctl = { ...env, THREADPACKET_MODE: "control" };
+// These suites exercise the team and service caps; the per-account cap (200 MiB) has its own test.
+const ctl = { ...env, THREADPACKET_MODE: "control", ACCOUNT_STORAGE_BYTES: "0" };
 const uid = () => crypto.randomUUID().slice(0, 6);
 const ip = () => `198.18.0.${Math.floor(Math.random() * 250) + 1}-${uid()}`;
 const MiB = 1024 * 1024;
@@ -112,7 +113,7 @@ describe("storage on the hosted service", () => {
   it("a private install has no byte caps", async () => {
     await seedFile("tim", 300 * MiB);
     const bearer = await token("tim");
-    const created = await fetchAs(env, "/v1/uploads", {
+    const created = await fetchAs({ ...env, ACCOUNT_STORAGE_BYTES: "0" }, "/v1/uploads", {
       method: "POST",
       headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
       body: JSON.stringify({ filename: "photo.png", mime_type: "image/png" }),
@@ -171,7 +172,7 @@ describe("assistant registrations", () => {
       const refused = await register(ctl);
       expect(refused.status).toBe(429);
       expect(refused.headers.get("retry-after")).toBe("600");
-      expect(await refused.json()).toMatchObject({ error: "temporarily_unavailable" });
+      expect(await refused.json()).toMatchObject({ error: "rate_limited" });
       expect((await register(env)).status).toBe(429);
     } finally {
       await env.DB.prepare("DELETE FROM oauth_clients WHERE client_id LIKE 'client_flood%'").run();

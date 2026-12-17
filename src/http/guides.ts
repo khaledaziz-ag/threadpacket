@@ -114,11 +114,11 @@ Start on [Assistant setup](/connect).
     title: "Built-in OAuth 2.1 for Remote MCP Servers on Cloudflare Workers · Threadpacket",
     heading: "Built-in OAuth 2.1 and file transfer for remote MCP servers on Cloudflare Workers",
     description:
-      "How Threadpacket runs a 6-tool Streamable HTTP MCP server with built-in OAuth 2.1 (DCR, Client ID Metadata Documents, PKCE) and 25 MiB file transfers on Cloudflare Workers.",
+      "How Threadpacket runs a 5-tool Streamable HTTP MCP server with built-in OAuth 2.1 (DCR, Client ID Metadata Documents, PKCE) and 10 MiB file transfers on Cloudflare Workers.",
     updated: "29 November 2026",
     body: (cfg) => `---
 title: Built-in OAuth 2.1 and file transfer for remote MCP servers on Cloudflare Workers
-description: How Threadpacket runs a 6-tool Streamable HTTP MCP server with built-in OAuth 2.1 (DCR, Client ID Metadata Documents, PKCE) and 25 MiB file transfers on Cloudflare Workers.
+description: How Threadpacket runs a 5-tool Streamable HTTP MCP server with built-in OAuth 2.1 (DCR, Client ID Metadata Documents, PKCE) and 10 MiB file transfers on Cloudflare Workers.
 canonical: ${cfg.publicUrl}/guides/remote-mcp-oauth-cloudflare
 ---
 
@@ -134,17 +134,17 @@ Instead of wiring Auth0 or Stytch, the Worker serves its own OAuth 2.1 authoriza
 
 - **Discovery:** \`POST /mcp\` without a bearer token returns \`401\` with \`WWW-Authenticate: Bearer resource_metadata="..."\` pointing to RFC 9728 protected-resource metadata and RFC 8414 authorization-server metadata.
 - **Client registration:** supports both RFC 7591 dynamic client registration (\`/oauth/register\`, used by Codex, Cursor, and Hermes) and HTTPS **Client ID Metadata Documents** (used by Claude and ChatGPT).
-- **Tokens and PKCE:** enforces PKCE \`S256\`, signs 8-hour ES256 JWT access tokens scoped to \`aud: ${cfg.mcpResource}\`, and issues 30-day rotating refresh tokens stored as hashes in D1.
+- **Tokens and PKCE:** enforces PKCE \`S256\`, signs 1-hour ES256 JWT access tokens scoped to \`aud: ${cfg.mcpResource}\`, and issues 30-day rotating refresh tokens stored as hashes in D1.
 - **Minimal identity:** users sign in with a username and a PBKDF2-hashed access code, with no email address, phone number, or third-party login. See the full protocol spec in [auth.md](/auth.md).
 
 ## 2. Six focused tools, not fifty
 
 Keeping the tool surface small prevents context bloat across clients:
 
-- \`threadpacket_send\`, \`threadpacket_inbox\`, \`threadpacket_read\`, \`threadpacket_upload_url\`, \`threadpacket_revoke\`, and \`threadpacket_invite\`.
+- \`threadpacket_send\`, \`threadpacket_inbox\`, \`threadpacket_read\`, \`threadpacket_upload_url\`, \`threadpacket_revoke\`. Invitations are console-only, in the console at /console/members.
 - Reading a packet records the pickup receipt (assistant name and timestamp) on the recipient's first \`threadpacket_read\`, with no extra acknowledge tool to forget.
 
-## 3. Byte-for-byte 25 MiB files without base64 in JSON-RPC
+## 3. Byte-for-byte 10 MiB files without base64 in JSON-RPC
 
 - **Local uploads (Claude Code, Codex, Claude, Hermes):** \`threadpacket_upload_url\` mints a single-use 15-minute \`PUT /v1/uploads/:id?ticket=...\` URL. The client streams raw bytes directly to R2 (or Workers KV on self-hosted free-tier installs), hashed with SHA-256 on arrival.
 - **Remote imports (ChatGPT):** the Worker imports the original bytes with redirect refusal and strict size bounds.

@@ -3,7 +3,7 @@ import { SCOPES, type Config } from "../env";
 import { base64url, newTicketToken, nowIso, plusMs, sha256Hex } from "../domain/ids";
 import { NOT_A_SIGN_IN, document, flowHeader } from "../console/html";
 import { markClientUsed, recordEvent } from "../store/events";
-import { checkClient, isAllowedRedirectUri, registeredClient, type KnownClient } from "./clients";
+import { checkClient, dynamicRedirectAllowed, isAllowedRedirectUri, registeredClient, type KnownClient } from "./clients";
 import { handleOf, isValidTenant, tenantOf } from "../domain/tenant";
 import { AVAIL_CSS, TEAM_CHECK_SCRIPT } from "../http/team-check";
 import { COPY_SCRIPT, signInDetails } from "../http/clipboard";
@@ -171,6 +171,75 @@ export async function verifyMemberCode(db: D1Database, rawHandle: string, code: 
   return constantTimeEqual(candidate, row.code_hash) ? row.handle : null;
 }
 
+/** Five wrong codes lock a handle; each further failure doubles the wait, up to an hour. */
+export const LOCKOUT_AFTER_FAILURES = 5;
+export const LOCKOUT_BASE_MS = 60_000;
+export const LOCKOUT_MAX_MS = 60 * 60_000;
+
+/** The wait after `failures` consecutive wrong codes: 0 before the threshold, then 1, 2, 4 ... 60 minutes. */
+export function lockoutMs(failures: number): number {
+  if (failures < LOCKOUT_AFTER_FAILURES) return 0;
+  return Math.min(LOCKOUT_MAX_MS, LOCKOUT_BASE_MS * 2 ** (failures - LOCKOUT_AFTER_FAILURES));
+}
+
+export interface LockState {
+  locked: boolean;
+  /** Seconds the caller should wait; 0 when not locked. */
+  retryAfter: number;
+  failures: number;
+}
+
+/** Whether this handle is locked right now. Reads only: a locked attempt does not extend the lock. */
+export async function lockState(db: D1Database, rawHandle: string, now = Date.now()): Promise<LockState> {
+  const handle = normalizeHandle(rawHandle);
+  if (!handle) return { locked: false, retryAfter: 0, failures: 0 };
+  const row = await db
+    .prepare("SELECT failures, locked_until FROM login_failures WHERE handle = ?")
+    .bind(handle)
+    .first<{ failures: number; locked_until: string | null }>();
+  if (!row) return { locked: false, retryAfter: 0, failures: 0 };
+  const until = row.locked_until ? Date.parse(row.locked_until) : 0;
+  return { locked: until > now, retryAfter: until > now ? Math.ceil((until - now) / 1000) : 0, failures: row.failures };
+}
+
+/**
+ * Sign in under a per-handle lockout. Wrong codes count; a correct code clears the count. The lockout is per
+ * handle, not per address: an attacker who rotates addresses still cannot keep guessing one person's code.
+ */
+export async function signInWithLockout(
+  db: D1Database,
+  rawHandle: string,
+  code: string,
+  now = Date.now(),
+): Promise<{ identity: string | null; state: LockState }> {
+  const handle = normalizeHandle(rawHandle);
+  const before = await lockState(db, handle, now);
+  if (before.locked) return { identity: null, state: before };
+  const identity = await signInMember(db, handle, code);
+  if (identity) {
+    await db.prepare("DELETE FROM login_failures WHERE handle = ?").bind(handle).run();
+    return { identity, state: { locked: false, retryAfter: 0, failures: 0 } };
+  }
+  if (!isValidHandle(handle)) return { identity: null, state: before };
+  const failures = before.failures + 1;
+  const wait = lockoutMs(failures);
+  const lockedUntil = wait > 0 ? new Date(now + wait).toISOString() : null;
+  const stamp = new Date(now).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO login_failures (handle, failures, locked_until, last_failure) VALUES (?, ?, ?, ?)
+       ON CONFLICT(handle) DO UPDATE SET failures = ?, locked_until = ?, last_failure = ?`,
+    )
+    .bind(handle, failures, lockedUntil, stamp, failures, lockedUntil, stamp)
+    .run();
+  return { identity: null, state: { locked: wait > 0, retryAfter: wait > 0 ? Math.ceil(wait / 1000) : 0, failures } };
+}
+
+/** Clears a handle's failure count (a successful sign-in or an admin reset). */
+export async function clearSignInFailures(db: D1Database, rawHandle: string): Promise<void> {
+  await db.prepare("DELETE FROM login_failures WHERE handle = ?").bind(normalizeHandle(rawHandle)).run();
+}
+
 interface SigningKeyMaterial {
   kid: string;
   privateKey: CryptoKey | Uint8Array;
@@ -181,21 +250,21 @@ let cachedSigningKey: { cacheKey: string; material: SigningKeyMaterial } | null 
 
 export async function getOrCreateSigningKey(db: D1Database, cfg: Config): Promise<SigningKeyMaterial> {
   const cacheKey = cfg.oauthSigningJwk ?? cfg.publicUrl;
-  if (cachedSigningKey && cachedSigningKey.cacheKey === cacheKey) return cachedSigningKey.material;
 
   if (cfg.oauthSigningJwk) {
+    if (cachedSigningKey && cachedSigningKey.cacheKey.startsWith(`${cacheKey}:`)) return cachedSigningKey.material;
     const priv = JSON.parse(cfg.oauthSigningJwk) as JWK;
     const kid = priv.kid ?? "threadpacket-builtin-1";
     const privateKey = await importJWK({ ...priv, alg: "ES256" }, "ES256");
     const { d: _d, ...pub } = priv;
     const publicJwk: JWK = { ...pub, kid, alg: "ES256", use: "sig" };
     const material = { kid, privateKey, publicJwk };
-    cachedSigningKey = { cacheKey, material };
+    cachedSigningKey = { cacheKey: `${cacheKey}:${kid}`, material };
     return material;
   }
 
   let row = await db
-    .prepare("SELECT kid, private_jwk, public_jwk FROM oauth_keys ORDER BY created_at ASC, kid ASC LIMIT 1")
+    .prepare("SELECT kid, private_jwk, public_jwk FROM oauth_keys ORDER BY created_at DESC, kid DESC LIMIT 1")
     .first<{ kid: string; private_jwk: string; public_jwk: string }>();
 
   if (!row) {
@@ -207,24 +276,52 @@ export async function getOrCreateSigningKey(db: D1Database, cfg: Config): Promis
       .prepare("INSERT OR IGNORE INTO oauth_keys (kid, private_jwk, public_jwk, created_at) VALUES (?, ?, ?, ?)")
       .bind(kid, JSON.stringify(privJwk), JSON.stringify(pubJwk), nowIso())
       .run();
-    // Two isolates may both create a key; every isolate then uses the same first one.
+    // Two isolates may both create a key; every isolate then uses the newest one.
     row = await db
-      .prepare("SELECT kid, private_jwk, public_jwk FROM oauth_keys ORDER BY created_at ASC, kid ASC LIMIT 1")
+      .prepare("SELECT kid, private_jwk, public_jwk FROM oauth_keys ORDER BY created_at DESC, kid DESC LIMIT 1")
       .first<{ kid: string; private_jwk: string; public_jwk: string }>();
   }
 
   if (!row) throw new Error("failed to initialize OAuth signing key");
+  // A new key (rotation) changes the kid; the isolate notices it on the next token it issues.
+  if (cachedSigningKey && cachedSigningKey.cacheKey === `${cacheKey}:${row.kid}`) return cachedSigningKey.material;
   const privJwk = JSON.parse(row.private_jwk) as JWK;
   const publicJwk = JSON.parse(row.public_jwk) as JWK;
   const privateKey = await importJWK(privJwk, "ES256");
   const material = { kid: row.kid, privateKey, publicJwk };
-  cachedSigningKey = { cacheKey, material };
+  cachedSigningKey = { cacheKey: `${cacheKey}:${row.kid}`, material };
   return material;
 }
 
+/**
+ * Rotates the server's OAuth signing key: a new ES256 key becomes the signing key, older public keys stay in the
+ * JWKS until their tokens expire. Refused when a fixed OAUTH_SIGNING_JWK is configured: replace that secret instead.
+ */
+export async function rotateSigningKey(db: D1Database, cfg: Config): Promise<{ rotated: boolean; kid?: string; reason?: string }> {
+  if (cfg.oauthSigningJwk) return { rotated: false, reason: "this server signs with a fixed OAUTH_SIGNING_JWK; replace that secret and redeploy" };
+  const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
+  const kid = `threadpacket-${(await sha256Hex(crypto.getRandomValues(new Uint8Array(8)))).slice(0, 12)}`;
+  const privJwk: JWK = { ...(await exportJWK(privateKey)), kid, alg: "ES256", use: "sig" };
+  const pubJwk: JWK = { ...(await exportJWK(publicKey)), kid, alg: "ES256", use: "sig" };
+  await db
+    .prepare("INSERT INTO oauth_keys (kid, private_jwk, public_jwk, created_at) VALUES (?, ?, ?, ?)")
+    .bind(kid, JSON.stringify(privJwk), JSON.stringify(pubJwk), nowIso())
+    .run();
+  cachedSigningKey = null;
+  return { rotated: true, kid };
+}
+
 export async function builtinJwks(db: D1Database, cfg: Config): Promise<{ keys: JWK[] }> {
-  const { publicJwk } = await getOrCreateSigningKey(db, cfg);
-  return { keys: [publicJwk] };
+  const current = await getOrCreateSigningKey(db, cfg);
+  if (cfg.oauthSigningJwk) return { keys: [current.publicJwk] };
+  // Keep recently retired keys published: access tokens live an hour, so old keys are dropped only by time.
+  const { results } = await db
+    .prepare("SELECT public_jwk FROM oauth_keys WHERE created_at > ? ORDER BY created_at DESC LIMIT 10")
+    .bind(new Date(Date.now() - 2 * 3_600_000).toISOString())
+    .all<{ public_jwk: string }>();
+  const keys = results.map((r) => JSON.parse(r.public_jwk) as JWK);
+  if (!keys.some((k) => k.kid === current.kid)) keys.unshift(current.publicJwk);
+  return { keys };
 }
 
 export function authorizationServerMetadata(cfg: Config): Record<string, unknown> {
@@ -258,19 +355,26 @@ function placeOf(raw: unknown): string {
 }
 
 /**
- * Dynamic client registration (RFC 7591). `perHour` caps registrations across the whole service (0: no cap). It
- * cannot be per address: claude.ai and ChatGPT register from their own shared servers. A refused registration is
- * recorded with the client's name and the reason; a refused address only by its scheme and host.
+ * Dynamic client registration (RFC 7591). The service-wide cap counts registrations in the last hour; the
+ * per-address cap lives in dcr_limits and exists because the service-wide cap alone let one address exhaust it.
+ * The redirect allowlist keeps a stranger from pointing a client at their own https site: loopback, the hosted
+ * assistants, and whatever DCR_REDIRECT_ALLOWLIST names. A refused registration is recorded with the client's
+ * name and the reason; a refused address only by its scheme and host.
  */
 export async function registerOAuthClient(
   db: D1Database,
   body: Record<string, unknown> | null,
-  perHour = 0,
-): Promise<{ status: number; body: Record<string, unknown> }> {
+  opts: { perHour?: number; perIpPerHour?: number; ip?: string | null; redirectAllowlist?: readonly string[] } = {},
+): Promise<{ status: number; body: Record<string, unknown>; retryAfter?: number }> {
+  const { perHour = 0, perIpPerHour = 0, ip = null, redirectAllowlist = [] } = opts;
   const name = body && typeof body.client_name === "string" ? body.client_name.slice(0, 120) : null;
   const refuse = async (outcome: string, status: number, answer: Record<string, unknown>, detail: Record<string, unknown> | null = null) => {
     await recordEvent(db, { kind: "register", name, outcome, detail }, { unauthenticated: true });
     return { status, body: answer };
+  };
+  const limited = async (retryAfter: number) => {
+    await recordEvent(db, { kind: "register", name, outcome: "rate_limited" }, { unauthenticated: true });
+    return { status: 429, retryAfter, body: { error: "rate_limited", error_description: "Too many assistants registered in the last hour. Try again later." } };
   };
   const notArray = { error: "invalid_redirect_uri", error_description: "redirect_uris must be a non-empty array" };
   if (!body || !Array.isArray(body.redirect_uris) || body.redirect_uris.length === 0) return refuse("redirect_uris_missing", 400, notArray);
@@ -285,14 +389,35 @@ export async function registerOAuthClient(
         { redirect: placeOf(item) },
       );
     }
+    if (!dynamicRedirectAllowed(item, redirectAllowlist)) {
+      return refuse(
+        "redirect_uri_not_allowlisted",
+        400,
+        { error: "invalid_redirect_uri", error_description: "that https callback host is not one this server accepts for a new client; use a localhost callback or ask the server's operator to list the host" },
+        { redirect: placeOf(item) },
+      );
+    }
     uris.push(item);
   }
   if (perHour > 0) {
     const since = new Date(Date.now() - 3_600_000).toISOString();
     const n = (await db.prepare("SELECT COUNT(*) AS n FROM oauth_clients WHERE created_at > ?").bind(since).first<{ n: number }>())?.n ?? 0;
-    if (n >= perHour) {
-      return refuse("rate_limited", 429, { error: "temporarily_unavailable", error_description: "Too many assistants registered in the last hour. Try again in a few minutes." });
-    }
+    if (n >= perHour) return limited(600);
+  }
+  if (perIpPerHour > 0 && ip) {
+    const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    const bucket = `ip:${await sha256Hex(ip)}:${hourStart}`;
+    const retryAfter = Math.max(1, Math.ceil((hourStart + 3_600_000 - Date.now()) / 1000));
+    await db.prepare("DELETE FROM dcr_limits WHERE expires_at < ?").bind(nowIso()).run();
+    const row = await db.prepare("SELECT attempts FROM dcr_limits WHERE bucket = ?").bind(bucket).first<{ attempts: number }>();
+    if ((row?.attempts ?? 0) >= perIpPerHour) return limited(retryAfter);
+    await db
+      .prepare(
+        `INSERT INTO dcr_limits (bucket, attempts, expires_at) VALUES (?, 1, ?)
+         ON CONFLICT(bucket) DO UPDATE SET attempts = attempts + 1`,
+      )
+      .bind(bucket, new Date(hourStart + 3_600_000).toISOString())
+      .run();
   }
   const clientId = `client_${newTicketToken().slice(0, 24)}`;
   const clientName = typeof body.client_name === "string" ? body.client_name.slice(0, 120) : "MCP Client";
@@ -365,6 +490,8 @@ export interface AuthorizePageOptions {
   nonce?: string;
   /** Which form comes first when the hosted service offers "Create a team". Sign-in, unless said otherwise. */
   first?: "sign_in" | "create_team";
+  /** The signed-in browser's CSRF value, echoed in the sign-in form. Empty for a browser that is not signed in. */
+  csrf?: string;
 }
 
 const AUTHORIZE_KEYS = ["client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope"] as const;
@@ -418,7 +545,7 @@ function requestProblemPage(cfg: Config, params: AuthorizeParams, client: KnownC
  * person creates their account here (the team name is optional) and continues, without a separate sign-up page.
  */
 export function builtinAuthorizePage(cfg: Config, params: AuthorizeParams, client: KnownClient | null, opts: AuthorizePageOptions = {}): string {
-  const { error: errorMsg, create = {}, handle = "", nonce = "" } = opts;
+  const { error: errorMsg, create = {}, handle = "", nonce = "", csrf = "" } = opts;
   const hasOAuth = Boolean(params.client_id || params.redirect_uri);
   let returnsTo = "";
   try {
@@ -443,13 +570,23 @@ export function builtinAuthorizePage(cfg: Config, params: AuthorizeParams, clien
   const problem = requestProblem(params);
   if (problem) return requestProblemPage(cfg, params, client, problem);
   const name = esc(client.name);
-  const intro = `${kicker}<h1>Sign in to connect ${name}.</h1><p><strong>${name}</strong>${client.publisher ? ` <span title="who publishes this assistant's sign-in details">(${esc(client.publisher)})</span>` : ""} asks to use Threadpacket as you. After you sign in it returns to <code>${esc(returnsTo)}</code>.</p><p class="flow-note">Use the same username and access code in each of your assistants.</p>`;
+  const registeredAt = client.createdAt ? Date.parse(client.createdAt) : NaN;
+  const ageMs = Number.isFinite(registeredAt) ? Math.max(0, Date.now() - registeredAt) : NaN;
+  const age = !Number.isFinite(ageMs)
+    ? "an unknown time"
+    : ageMs < 3_600_000
+      ? `${Math.max(1, Math.floor(ageMs / 60_000))} minutes`
+      : ageMs < 172_800_000
+        ? `${Math.floor(ageMs / 3_600_000)} hours`
+        : `${Math.floor(ageMs / 86_400_000)} days`;
+  const intro = `${kicker}<h1>Sign in to connect ${name}.</h1><p><strong>${name}</strong>${client.publisher ? ` <span title="who publishes this assistant's sign-in details">(${esc(client.publisher)})</span>` : ""} asks to use Threadpacket as you. After you sign in it returns to <code>${esc(returnsTo)}</code>.</p><p class="flow-note">The name <strong>${name}</strong> is self-declared by the client. This server first saw it ${age} ago. Your sign-in code goes only to <code>${esc(returnsTo)}</code>.</p><p class="flow-note">Use the same username and access code in each of your assistants.</p>`;
   // "Create a team" first (and its button the primary one) where the page says so: for someone new.
   const createFirst = offerTeams && opts.first === "create_team";
   const focus = create.error ? "create" : handle ? "code" : createFirst ? "create" : "handle";
   const autofocus = (field: typeof focus) => (focus === field ? " autofocus" : "");
   const signIn = `<form method="post" action="/authorize" class="flow-panel">
       ${hiddenParams(params)}
+      ${csrf ? `<input type="hidden" name="csrf" value="${esc(csrf)}">` : ""}
       ${shownError ? `<div class="flash" role="alert">${esc(shownError)}</div>` : ""}
       <div><label class="lbl" for="handle">Username</label><input id="handle" name="handle" class="field" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="63" value="${esc(handle)}"${autofocus("handle")}></div>
       <div><label class="lbl" for="access_code">Access code</label><input id="access_code" name="access_code" class="field" type="password" autocomplete="current-password" required${autofocus("code")}></div>
@@ -513,10 +650,22 @@ export async function handleAuthorizeSubmission(db: D1Database, cfg: Config, for
     return page(builtinAuthorizePage(cfg, params, client), 400);
   }
 
-  const handle = await signInMember(db, form.handle ?? "", form.access_code ?? "");
+  const attempt = await signInWithLockout(db, form.handle ?? "", form.access_code ?? "");
+  if (attempt.state.locked) {
+    await recordEvent(db, { kind: "sign_in", subject: refusedSubject(cfg, form.handle), client_id: params.client_id, outcome: "locked" }, { unauthenticated: true });
+    const shown = { error: "Too many wrong codes for that username. Try again later.", handle: (form.handle ?? "").slice(0, 63), nonce, csrf: form.csrf ?? "" };
+    return {
+      response: new Response(builtinAuthorizePage(cfg, params, client, shown), {
+        status: 429,
+        headers: { ...authorizeHeaders(nonce), "retry-after": String(attempt.state.retryAfter) },
+      }),
+      identity: null,
+    };
+  }
+  const handle = attempt.identity;
   if (!handle) {
     await recordEvent(db, { kind: "sign_in", subject: refusedSubject(cfg, form.handle), client_id: params.client_id, outcome: "bad_code" }, { unauthenticated: true });
-    const shown = { error: "That username and access code do not match.", handle: (form.handle ?? "").slice(0, 63), nonce };
+    const shown = { error: "That username and access code do not match.", handle: (form.handle ?? "").slice(0, 63), nonce, csrf: form.csrf ?? "" };
     return page(builtinAuthorizePage(cfg, params, client, shown), 401);
   }
   await recordEvent(db, { kind: "sign_in", subject: handle, client_id: params.client_id, outcome: "ok" });
@@ -556,14 +705,14 @@ export async function handleTokenExchange(
   const grantType = (form.grant_type ?? "").trim();
   const { kid, privateKey } = await getOrCreateSigningKey(db, cfg);
   const nowSec = Math.floor(Date.now() / 1000);
-  const expiresIn = 8 * 3600;
+  const expiresIn = 3600;
   // A refused exchange: no subject, because the console counts token events with one as an assistant in use.
   const refuse = async (outcome: string, clientId: string | null, error: string, description: string) => {
     await recordEvent(db, { kind: "token", name: grantType || null, client_id: clientId || null, outcome }, { unauthenticated: true });
     return { status: 400, body: { error, error_description: description } };
   };
 
-  const issueTokens = async (subject: string, clientId: string, scope: string) => {
+  const issueTokens = async (subject: string, clientId: string, scope: string, familyId: string) => {
     await recordEvent(db, { kind: "token", name: grantType, subject, client_id: clientId, outcome: "ok" });
     await markClientUsed(db, clientId);
     const accessToken = await new SignJWT({ client_id: clientId, scope })
@@ -579,10 +728,10 @@ export async function handleTokenExchange(
     const refreshHash = await sha256Hex(rawRefresh);
     await db
       .prepare(
-        `INSERT INTO oauth_refresh_tokens (token_hash, client_id, subject, scope, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, NULL)`,
+        `INSERT INTO oauth_refresh_tokens (token_hash, client_id, subject, scope, expires_at, revoked_at, family_id)
+         VALUES (?, ?, ?, ?, ?, NULL, ?)`,
       )
-      .bind(refreshHash, clientId, subject, scope, plusMs(30 * 86_400_000))
+      .bind(refreshHash, clientId, subject, scope, plusMs(30 * 86_400_000), familyId)
       .run();
 
     return {
@@ -628,7 +777,7 @@ export async function handleTokenExchange(
     const computedChallenge = await pkceChallengeS256(verifier);
     if (!constantTimeEqual(computedChallenge, row.code_challenge)) return refuse("pkce_mismatch", row.client_id, "invalid_grant", "PKCE code_verifier check failed");
     if (!(await isMember(db, row.subject))) return refuse("member_removed", row.client_id, "invalid_grant", "this member was removed");
-    return { status: 200, body: await issueTokens(row.subject, row.client_id, row.scope) };
+    return { status: 200, body: await issueTokens(row.subject, row.client_id, row.scope, `fam_${newTicketToken()}`) };
   }
 
   if (grantType === "refresh_token") {
@@ -646,9 +795,19 @@ export async function handleTokenExchange(
         scope: string;
         expires_at: string;
         revoked_at: string | null;
+        family_id: string | null;
       }>();
     const unusable = !row ? "refresh_unknown" : row.revoked_at ? "refresh_revoked" : row.expires_at <= nowIso() ? "refresh_expired" : null;
     if (!row || unusable) {
+      // Presenting a rotated or revoked refresh token is the signature of a copied token: revoke the whole
+      // family and invalidate every access token this member already holds.
+      if (row?.revoked_at) {
+        const family = row.family_id ?? row.token_hash;
+        const now = nowIso();
+        await db.prepare("UPDATE oauth_refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL").bind(now, family).run();
+        await db.prepare("UPDATE members SET tokens_valid_after = ? WHERE handle = ?").bind(now, row.subject).run();
+        return refuse("refresh_reuse", row.client_id, "invalid_grant", "refresh token was already used; every session for this member has been signed out");
+      }
       return refuse(unusable ?? "refresh_unknown", clientId || row?.client_id || null, "invalid_grant", "refresh_token is invalid or expired");
     }
     if (clientId && clientId !== row.client_id) return refuse("client_mismatch", clientId, "invalid_grant", "client_id mismatch");
@@ -658,7 +817,7 @@ export async function handleTokenExchange(
       .run();
     if ((revoked.meta.changes ?? 0) !== 1) return refuse("refresh_revoked", row.client_id, "invalid_grant", "refresh_token already rotated");
     if (!(await isMember(db, row.subject))) return refuse("member_removed", row.client_id, "invalid_grant", "this member was removed");
-    return { status: 200, body: await issueTokens(row.subject, row.client_id, row.scope) };
+    return { status: 200, body: await issueTokens(row.subject, row.client_id, row.scope, row.family_id ?? `fam_${row.token_hash}`) };
   }
 
   return refuse("unsupported_grant_type", (form.client_id ?? "").trim(), "unsupported_grant_type", "supported grant_types: authorization_code, refresh_token");

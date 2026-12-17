@@ -30,10 +30,12 @@ import { consoleRoutes, hasAdmin } from "./console/routes";
 import { packetsRoutes } from "./http/packets";
 import { loginRoutes } from "./http/login";
 import { handleOf, tenantOf } from "./domain/tenant";
-import { hasSessionCookie, isAdmin, sameOrigin, sessionFrom, startSession } from "./console/session";
+import { hasSessionCookie, isAdmin, csrfOk, sameOrigin, sessionFrom, startSession } from "./console/session";
+import { problemPage } from "./console/html";
 import { agentRoutes, notFoundMarkdown } from "./http/agents";
 import { inviteRoutes } from "./http/invite";
 import { mcpCallsIn, recordMcpCalls } from "./store/telemetry";
+import { VERSION } from "./version";
 import { base64url } from "./domain/ids";
 import { recordEvent } from "./store/events";
 import { countPageView, isBrowserNavigation, pageViewOf } from "./store/pageviews";
@@ -143,7 +145,16 @@ export function createApp(): Hono<{ Bindings: Env; Variables: Variables }> {
   app.get("/", (c) => homeOrConnect(c));
   app.get("/use-cases", (c) => homeOrConnect(c));
   app.get("/connect", (c) => connect(c));
-  app.get("/healthz", (c) => c.json({ ok: true }));
+  app.get("/healthz", (c) =>
+    c.json({
+      ok: true,
+      version: VERSION,
+      // The Worker version id Cloudflare assigned and the git commit the deployer said this build came from:
+      // together they map a running deployment to a reviewable tree.
+      worker_version: (c.env.CF_VERSION_METADATA as { id?: string } | undefined)?.id ?? null,
+      commit: c.get("cfg").deployedCommit,
+    }),
+  );
 
   // Sign-up and public counters, on the control center only.
   app.get("/join", (c) => {
@@ -191,6 +202,11 @@ export function createApp(): Hono<{ Bindings: Env; Variables: Variables }> {
   });
   // The update check's receiving end (src/update-check.ts): 404 unless UPDATE_CHECK_RECEIVER=1.
   app.get("/v1/update-check", (c) => receiveUpdateCheck(c.env, new URL(c.req.url)));
+  // CONSOLE_ADMIN=off removes the console and every admin action it carries (member management, signing-key
+  // rotation, setup). Packet pages, the member's own Packets page and OAuth stay. Private installs that do not set
+  // it keep the console: it is the only way to add the first member.
+  app.use("/console", async (c, next) => (c.get("cfg").consoleAdmin ? next() : c.notFound()));
+  app.use("/console/*", async (c, next) => (c.get("cfg").consoleAdmin ? next() : c.notFound()));
   app.route("/", consoleRoutes());
   app.route("/", loginRoutes());
   app.route("/", packetsRoutes());
@@ -211,13 +227,23 @@ export function createApp(): Hono<{ Bindings: Env; Variables: Variables }> {
     const nonce = problem ? "" : authorizeNonce(cfg, client);
     // A browser that has never signed in here sees "Create a team" first.
     const first = hasSessionCookie(c.req.header("cookie")) ? "sign_in" : "create_team";
-    const page = builtinAuthorizePage(cfg, params, client, { nonce, first });
+    const session = await sessionFrom(c.env.DB, c.req.header("cookie"));
+    const page = builtinAuthorizePage(cfg, params, client, { nonce, first, csrf: session?.csrf ?? "" });
     return new Response(page, { status: client && problem ? 400 : 200, headers: authorizeHeaders(nonce) });
   });
   app.post("/authorize", async (c) => {
     const cfg = c.get("cfg");
     const form = await readFormOrJson(c.req.raw);
     const header = c.req.header("cookie");
+    // A signed-in browser's consent must carry that session's CSRF value: another site cannot make it issue a
+    // code to a client the person did not choose. Anonymous sign-in is bound by the unknown access code instead.
+    const session = await sessionFrom(c.env.DB, header);
+    if (session && form.action !== "create_team" && !csrfOk(session, form.csrf)) {
+      return new Response(problemPage("This form has expired", "Go back to your assistant, reload the sign-in page, and try again.", { site: "Threadpacket", href: "/", label: "Back to Threadpacket" }), {
+        status: 403,
+        headers: { ...authorizeHeaders(), "content-type": "text/html; charset=utf-8" },
+      });
+    }
     // The hosted service: "Create a team" on the sign-in page. The new access code is shown once, then the
     // person continues with the same OAuth request.
     if (form.action === "create_team" && cfg.mode === "control") {
@@ -252,8 +278,14 @@ export function createApp(): Hono<{ Bindings: Env; Variables: Variables }> {
   app.get("/.well-known/jwks.json", async (c) => c.json(await builtinJwks(c.env.DB, c.get("cfg"))));
   app.post("/oauth/register", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    const res = await registerOAuthClient(c.env.DB, body, c.get("cfg").clientRegistrationsPerHour);
-    return c.json(res.body, res.status as 201, res.status === 429 ? { "retry-after": "600" } : {});
+    const cfg = c.get("cfg");
+    const res = await registerOAuthClient(c.env.DB, body, {
+      perHour: cfg.clientRegistrationsPerHour,
+      perIpPerHour: cfg.clientRegistrationsPerIpPerHour,
+      ip: c.req.header("cf-connecting-ip") ?? null,
+      redirectAllowlist: cfg.dcrRedirectAllowlist,
+    });
+    return c.json(res.body, res.status as 201, res.retryAfter ? { "retry-after": String(res.retryAfter) } : {});
   });
   app.post("/oauth/token", async (c) => {
     const form = await readFormOrJson(c.req.raw);

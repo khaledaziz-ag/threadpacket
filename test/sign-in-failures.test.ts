@@ -212,7 +212,7 @@ describe("refused client registrations", () => {
     expect(recorded).toEqual([
       [name, "redirect_uris_missing", null],
       [name, "redirect_uri_not_allowed", { redirect: "javascript://" }],
-      [name, "redirect_uri_not_allowed", { redirect: "http://example.com" }],
+      [name, "redirect_uri_not_allowlisted", { redirect: "https://ok.example.com" }],
     ]);
   });
 });
@@ -260,7 +260,7 @@ describe("refused token exchanges", () => {
       ["authorization_code", "code_unknown", null],
       ["authorization_code", "ok", handle],
       ["refresh_token", "ok", handle],
-      ["refresh_token", "refresh_revoked", null],
+      ["refresh_token", "refresh_reuse", null],
       ["refresh_token", "refresh_unknown", null],
       ["client_credentials", "unsupported_grant_type", null],
     ]);

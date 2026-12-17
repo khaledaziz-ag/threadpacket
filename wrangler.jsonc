@@ -5,6 +5,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
+  // No version preview URLs: a preview serves the whole Worker from a URL that bypasses the custom domain's controls.
+  "preview_urls": false,
   // Invocation logs record each request URL, which can carry upload and download tickets. Keep only our own logs.
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "d1_databases": [

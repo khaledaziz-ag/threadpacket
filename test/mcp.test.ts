@@ -8,7 +8,7 @@ describe("tool metadata", () => {
     const { body } = await rpc(await alice(), "tools/list");
     const tools = Object.fromEntries(body.result.tools.map((t: any) => [t.name, t]));
     // /about says "six MCP tools" (test/agents.test.ts).
-    expect(body.result.tools).toHaveLength(6);
+    expect(body.result.tools).toHaveLength(5);
     // Directories read the display name from annotations.title as well as the tool's title.
     for (const t of body.result.tools) {
       expect(t.title, t.name).toMatch(/\S/);

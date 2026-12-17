@@ -105,7 +105,7 @@ describe("teammates", () => {
     await env.DB.prepare("INSERT OR IGNORE INTO admin_members (handle) VALUES ('alice')").run();
     try {
       const asAdmin = errorText(await teamCall(a, "threadpacket_send", { title, brief: "x", to: "carol", idempotency_key: crypto.randomUUID() }));
-      expect(asAdmin).toContain('If "carol" is someone new, ask the user whether to invite them. Only if they agree: call threadpacket_invite');
+      expect(asAdmin).toContain('If "carol" is someone new, ask the user whether to invite them. Only if they agree: invite them in the console');
     } finally {
       await env.DB.prepare("DELETE FROM admin_members WHERE handle = 'alice'").run();
     }

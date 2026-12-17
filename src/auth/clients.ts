@@ -14,6 +14,9 @@ import { VERSION } from "../version";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
+/** The hosted assistants seen registering callbacks; always allowed, whether or not DCR_REDIRECT_ALLOWLIST names them. */
+const HOSTED_CALLBACK_HOSTS = new Set(["claude.ai", "claude.com", "chatgpt.com", "chat.openai.com", "platform.openai.com"]);
+
 /** Schemes a browser runs, reads or handles itself. Never a place for a sign-in code. */
 const BROWSER_SCHEMES = new Set([
   "javascript:", "data:", "vbscript:", "file:", "blob:", "about:", "filesystem:", "view-source:",
@@ -36,6 +39,19 @@ export function isAllowedRedirectUri(raw: string): boolean {
   if (u.protocol === "https:") return true;
   if (u.protocol === "http:") return LOOPBACK.has(u.hostname);
   return !BROWSER_SCHEMES.has(u.protocol);
+}
+
+/**
+ * A redirect address a *dynamic* client registration may return to. Stricter than isAllowedRedirectUri: an https
+ * callback must belong to a loopback address, one of the hosted assistants, or a host the operator listed in
+ * DCR_REDIRECT_ALLOWLIST. Desktop schemes (cursor://) and localhost stay allowed: the PKCE verifier protects them.
+ */
+export function dynamicRedirectAllowed(raw: string, allowlist: readonly string[] = []): boolean {
+  if (!isAllowedRedirectUri(raw)) return false;
+  const u = new URL(raw);
+  if (u.protocol !== "https:") return true;
+  const host = u.hostname.toLowerCase();
+  return LOOPBACK.has(host) || HOSTED_CALLBACK_HOSTS.has(host) || allowlist.includes(host) || allowlist.includes(u.host.toLowerCase());
 }
 
 /**
@@ -169,18 +185,21 @@ export interface KnownClient {
   name: string;
   /** For a metadata-document client: the host that publishes the document (for example claude.ai). */
   publisher: string | null;
+  /** When the server first saw this client (ISO), or null when it cannot say. Shown on the consent page. */
+  createdAt: string | null;
 }
 
 interface ClientRow {
   client_name: string | null;
   redirect_uris: string;
   fetched_at: string | null;
+  created_at: string | null;
 }
 
-/** A client's name and redirect addresses: from oauth_clients, fetching a metadata document when needed. */
-async function lookupClient(db: D1Database, clientId: string): Promise<{ name: string; redirectUris: string[]; publisher: string | null } | null> {
+/** A client's name, redirect addresses, and age: from oauth_clients, fetching a metadata document when needed. */
+async function lookupClient(db: D1Database, clientId: string): Promise<{ name: string; redirectUris: string[]; publisher: string | null; createdAt: string | null } | null> {
   const row = await db
-    .prepare("SELECT client_name, redirect_uris, fetched_at FROM oauth_clients WHERE client_id = ?")
+    .prepare("SELECT client_name, redirect_uris, fetched_at, created_at FROM oauth_clients WHERE client_id = ?")
     .bind(clientId)
     .first<ClientRow>();
   const parse = (r: ClientRow): string[] => {
@@ -195,13 +214,13 @@ async function lookupClient(db: D1Database, clientId: string): Promise<{ name: s
   if (!isMetadataClientId(clientId)) {
     // Only registered clients. An unknown client_id with any https redirect would hand the code to whatever
     // site the link names.
-    return row ? { name: row.client_name || "An MCP client", redirectUris: parse(row), publisher: null } : null;
+    return row ? { name: row.client_name || "An MCP client", redirectUris: parse(row), publisher: null, createdAt: row.created_at } : null;
   }
 
   const publisher = new URL(clientId).host;
   const fetchedAt = row?.fetched_at ? Date.parse(row.fetched_at) : NaN;
   if (row && Number.isFinite(fetchedAt) && Date.now() - fetchedAt < METADATA_TTL_MS) {
-    return { name: row.client_name || publisher, redirectUris: parse(row), publisher };
+    return { name: row.client_name || publisher, redirectUris: parse(row), publisher, createdAt: row.created_at };
   }
   const got = await fetchClientMetadata(clientId);
   if ("problem" in got) {
@@ -219,7 +238,7 @@ async function lookupClient(db: D1Database, clientId: string): Promise<{ name: s
     )
     .bind(clientId, JSON.stringify(got.ok.redirect_uris), got.ok.client_name, now, now)
     .run();
-  return { name: got.ok.client_name, redirectUris: got.ok.redirect_uris, publisher };
+  return { name: got.ok.client_name, redirectUris: got.ok.redirect_uris, publisher, createdAt: row?.created_at ?? now };
 }
 
 /** Why a sign-in request names no client that may sign in here, as the activity log records it. */
@@ -243,7 +262,7 @@ export async function checkClient(
   const client = await lookupClient(db, clientId);
   if (!client) return { client: null, problem: isMetadataClientId(clientId) ? "client_document_unusable" : "unknown_client" };
   if (!client.redirectUris.some((r) => redirectMatches(r, redirectUri))) return { client: null, problem: "redirect_uri_mismatch" };
-  return { client: { name: client.name, publisher: client.publisher } };
+  return { client: { name: client.name, publisher: client.publisher, createdAt: client.createdAt } };
 }
 
 /** The client's name if this redirect address is one of its own; null otherwise. */

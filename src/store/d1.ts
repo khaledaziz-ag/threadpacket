@@ -208,6 +208,20 @@ export class D1Repository implements Repository {
     return row?.n ?? 0;
   }
 
+  async ownerLiveBytes(owner: string, nowIso: string): Promise<number> {
+    const row = await this.db
+      .prepare(
+        `SELECT COALESCE(SUM(a.size), 0) AS n FROM attachments a
+         WHERE a.owner = ? AND a.state = 'ready' AND (a.claim IS NULL OR a.claim <> 'delete')
+           AND (NOT EXISTS (SELECT 1 FROM packet_attachments pa WHERE pa.attachment_id = a.id)
+             OR EXISTS (SELECT 1 FROM packet_attachments pa JOIN packets p ON p.id = pa.packet_id
+                        WHERE pa.attachment_id = a.id AND p.expires_at > ? AND p.revoked_at IS NULL))`,
+      )
+      .bind(owner, nowIso)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
   async storedBytes(): Promise<number> {
     return (await this.db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM attachments WHERE size IS NOT NULL").first<{ n: number }>())?.n ?? 0;
   }

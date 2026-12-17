@@ -19,6 +19,34 @@ function scopesOf(payload: JWTPayload): string[] {
 }
 
 /**
+ * members.tokens_valid_after for this subject, as epoch milliseconds, or null. Cached for 30 s per isolate: a
+ * revocation reaches any isolate within that window, and the common request does not pay a D1 read for it.
+ */
+const VALID_AFTER_TTL_MS = 30_000;
+const validAfterCache = new Map<string, { at: number | null; readAt: number }>();
+
+async function memberValidAfter(db: D1Database, subject: string): Promise<number | null> {
+  const hit = validAfterCache.get(subject);
+  const now = Date.now();
+  if (hit && now - hit.readAt < VALID_AFTER_TTL_MS) return hit.at;
+  let at: number | null = null;
+  try {
+    const row = await db.prepare("SELECT tokens_valid_after FROM members WHERE handle = ?").bind(subject).first<{ tokens_valid_after: string | null }>();
+    at = row?.tokens_valid_after ? Date.parse(row.tokens_valid_after) : null;
+  } catch {
+    // A database without the v2 column: nothing to enforce.
+    at = null;
+  }
+  validAfterCache.set(subject, { at, readAt: now });
+  return at;
+}
+
+/** Clears the 30 s cache. For tests that revoke a member and assert the very next request. */
+export function resetTokensValidAfterCache(): void {
+  validAfterCache.clear();
+}
+
+/**
  * Accepts an access token that this Worker issued (src/auth/builtin.ts): signed by its key, issuer PUBLIC_URL,
  * audience PUBLIC_URL/mcp, with an expiry, a subject and the client it was issued to.
  */
@@ -34,6 +62,8 @@ export async function verifyBearer(cfg: Config, token: string, db: D1Database): 
       issuer: cfg.issuer,
       audience: cfg.mcpResource,
       clockTolerance: 60,
+      // Only this server's algorithm: a token signed with another curve or with "none" is not ours.
+      algorithms: ["ES256"],
       // An access token without an expiry would be valid forever.
       requiredClaims: ["exp", "sub"],
     }));
@@ -47,6 +77,11 @@ export async function verifyBearer(cfg: Config, token: string, db: D1Database): 
   const revoked = await revokedSince(db, payload.sub, payload.client_id);
   if (revoked !== null && (typeof payload.iat !== "number" || payload.iat * 1000 <= revoked)) {
     throw new AuthError("invalid_token", "access was revoked; sign in again", { subject: payload.sub, clientId: payload.client_id });
+  }
+  // Refresh-token reuse revokes the family and moves this mark: every access token issued before it dies now.
+  const validAfter = await memberValidAfter(db, payload.sub);
+  if (validAfter !== null && (typeof payload.iat !== "number" || payload.iat * 1000 <= validAfter)) {
+    throw new AuthError("invalid_token", "sessions were signed out; sign in again", { subject: payload.sub, clientId: payload.client_id });
   }
   return { subject: payload.sub, scopes: scopesOf(payload), clientId: payload.client_id, token, expiresAt: payload.exp, issuedAt: payload.iat };
 }

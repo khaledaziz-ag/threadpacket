@@ -39,6 +39,15 @@ const sendWithFiles = (bearer: string, files: unknown[], extra: Record<string, u
   call(bearer, "threadpacket_send", { title: "with files", brief: "see files", idempotency_key: crypto.randomUUID(), files, ...extra });
 
 describe("OpenAI file adapter: server-side import of host file references", () => {
+  it("rejects a host outside IMPORT_HOST_ALLOWLIST before any network access", async () => {
+    const a = await alice();
+    const sent = await sendWithFiles(a, [{ download_url: "https://example.com/", file_id: "file-nope" }]);
+    expect(sent.isError).toBe(true);
+    expect(errorText(sent)).toContain("IMPORT_HOST_ALLOWLIST");
+    expect(errorText(sent)).toContain("example.com");
+    expect(hits.size).toBe(0);
+  });
+
   it("imports originals from the host URL, verifies them and publishes ready attachments", async () => {
     route("/dl/pdf-1", 200, PDF, { "content-type": "application/pdf" });
     route("/dl/png-1", 200, PNG, { "content-type": "image/png" });

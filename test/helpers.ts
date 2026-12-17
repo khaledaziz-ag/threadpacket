@@ -1,6 +1,9 @@
 import { SignJWT, importJWK } from "jose";
-import { SELF } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import privateJwk from "./fixtures/test-private-jwk.json";
+import { configFrom } from "../src/env";
+import { createInvitation } from "../src/domain/invites";
+import { ThreadpacketError } from "../src/domain/errors";
 
 export const ORIGIN = "https://threadpacket.test";
 /** The Worker is its own OAuth issuer. */
@@ -78,6 +81,29 @@ export function expectOk(r: ToolResult): Record<string, unknown> {
 export function errorText(r: ToolResult): string {
   if (!r.isError) throw new Error(`expected an error result, got ${JSON.stringify(r.structuredContent)}`);
   return r.content.map((c) => c.text ?? "").join(" ");
+}
+
+/** The subject of a token this test suite minted, without verifying it (the suite's own key signed it). */
+function subjectOf(bearer: string): string {
+  const payload = bearer.split(".")[1] ?? "";
+  const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+  const sub = (JSON.parse(json) as { sub?: string }).sub;
+  if (!sub) throw new Error("test token has no subject");
+  return sub;
+}
+
+/**
+ * Invitations are console-only in v2: no MCP tool. Tests that used to call threadpacket_invite exercise the same
+ * domain function the console's Members page calls, and get the same result or error shape.
+ */
+export async function inviteOverConsole(bearer: string, username: string): Promise<ToolResult> {
+  try {
+    const inv = await createInvitation(env.DB, configFrom(env), subjectOf(bearer), username);
+    return { content: [{ type: "text", text: JSON.stringify(inv) }], structuredContent: inv as unknown as Record<string, unknown> };
+  } catch (e) {
+    const text = e instanceof ThreadpacketError ? `${e.code}: ${e.message}` : `${(e as Error).name}: ${(e as Error).message}`;
+    return { content: [{ type: "text", text }], isError: true };
+  }
 }
 
 export async function send(bearer: string, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {

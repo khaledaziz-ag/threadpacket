@@ -26,7 +26,9 @@ describe("agent files on the hosted service", () => {
     expect(firstUse).toContain("from Claude Code to Codex");
     expect(text).not.toMatch(/insurance|school forms/i);
     expect(text).toContain(`${ORIGIN}/mcp`);
-    expect(text).toContain("threadpacket_invite");
+    // Invitations are console-only in v2; the public guide points at the console, not an MCP tool.
+    expect(text).not.toContain("threadpacket_invite");
+    expect(text).toContain("/console/members");
     expect(text).toContain("claude.ai/customize/connectors?modal=add-custom-connector");
     expect(text.length).toBeLessThan(30_000);
   });

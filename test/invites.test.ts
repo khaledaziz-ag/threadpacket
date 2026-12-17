@@ -3,12 +3,12 @@ import { createExecutionContext, env } from "cloudflare:test";
 import worker from "../src/index";
 import { verifyMemberCode } from "../src/auth/builtin";
 import { base64url } from "../src/domain/ids";
-import { ORIGIN, call, errorText, expectOk, token } from "./helpers";
+import {ORIGIN, call, errorText, expectOk, token, inviteOverConsole} from "./helpers";
 
 /**
- * The two ways a new person starts on the hosted service without a separate sign-up page: an admin's assistant
- * calls threadpacket_invite and sends the link, or a new person creates a team on the sign-in page their assistant
- * opened, then continues the same OAuth request.
+ * The two ways a new person starts on the hosted service without a separate sign-up page: an admin invites them
+ * from the console (the same domain call as the Members page) and sends the link, or a new person creates a team
+ * on the sign-in page their assistant opened, then continues the same OAuth request.
  */
 const ctl = { ...env, THREADPACKET_MODE: "control" };
 const uid = () => crypto.randomUUID().slice(0, 6);
@@ -30,11 +30,11 @@ async function seedTeam(team: string, admin: string) {
   ]);
 }
 
-describe("threadpacket_invite", () => {
+describe("console invitations", () => {
   it("an admin invites a teammate; the link shows who invited them and gives the code once, on a button", async () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
-    const inv = expectOk(await call(await token(`${team}/joe`), "threadpacket_invite", { username: "Anna" }));
+    const inv = expectOk(await inviteOverConsole(await token(`${team}/joe`), "Anna"));
     expect(inv).toMatchObject({ username: "anna", team, new_member: true });
     const url = new URL(inv.invite_url as string);
     expect(url.origin).toBe(ORIGIN);
@@ -76,7 +76,7 @@ describe("threadpacket_invite", () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
     const joe = await token(`${team}/joe`);
-    const inv = expectOk(await call(joe, "threadpacket_invite", { username: "anna" }));
+    const inv = expectOk(await inviteOverConsole(joe, "anna"));
     const sendRes = await call(joe, "threadpacket_send", { title: "Kitchen quote", brief: "Compare the two quotes.\n\nNext: pick one by Friday.", to: "anna", idempotency_key: crypto.randomUUID() });
     const sent = expectOk(sendRes);
     // Joe's assistant hears that the invitation link is what opens it.
@@ -129,7 +129,7 @@ describe("threadpacket_invite", () => {
   it("another site cannot sign a browser in with an invitation", async () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
-    const inv = expectOk(await call(await token(`${team}/joe`), "threadpacket_invite", { username: "anna" }));
+    const inv = expectOk(await inviteOverConsole(await token(`${team}/joe`), "anna"));
     const open = await fetchAs(ctl, new URL(inv.invite_url as string).pathname, { method: "POST", headers: { origin: "https://elsewhere.example" } });
     expect(open.status).toBe(200);
     expect(open.headers.get("set-cookie")).toBeNull();
@@ -140,8 +140,8 @@ describe("threadpacket_invite", () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
     const joe = await token(`${team}/joe`);
-    const first = expectOk(await call(joe, "threadpacket_invite", { username: "anna" }));
-    const second = expectOk(await call(joe, "threadpacket_invite", { username: "anna" }));
+    const first = expectOk(await inviteOverConsole(joe, "anna"));
+    const second = expectOk(await inviteOverConsole(joe, "anna"));
     expect(second.new_member).toBe(false);
     expect((await fetchAs(ctl, new URL(first.invite_url as string).pathname)).status).toBe(404);
     expect((await fetchAs(ctl, new URL(second.invite_url as string).pathname)).status).toBe(200);
@@ -151,18 +151,18 @@ describe("threadpacket_invite", () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
     await env.DB.prepare("INSERT OR IGNORE INTO members (handle, code_salt, code_hash, created_at) VALUES (?, 's', 'h', ?)").bind(`${team}/kid`, new Date().toISOString()).run();
-    expect(errorText(await call(await token(`${team}/kid`), "threadpacket_invite", { username: "friend" }))).toContain("only a team admin");
+    expect(errorText(await inviteOverConsole(await token(`${team}/kid`), "friend"))).toContain("only a team admin");
     const joe = await token(`${team}/joe`);
-    expect(errorText(await call(joe, "threadpacket_invite", { username: "joe" }))).toContain("own username");
-    expect(errorText(await call(joe, "threadpacket_invite", { username: "team" }))).toContain("reserved");
-    expect(errorText(await call(joe, "threadpacket_invite", { username: "-x" }))).toContain("username");
+    expect(errorText(await inviteOverConsole(joe, "joe"))).toContain("own username");
+    expect(errorText(await inviteOverConsole(joe, "team"))).toContain("reserved");
+    expect(errorText(await inviteOverConsole(joe, "-x"))).toContain("username");
   });
 
   it("an unknown or expired link says so", async () => {
     expect((await fetchAs(ctl, "/invite/not-a-real-token")).status).toBe(404);
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
-    const inv = expectOk(await call(await token(`${team}/joe`), "threadpacket_invite", { username: "anna" }));
+    const inv = expectOk(await inviteOverConsole(await token(`${team}/joe`), "anna"));
     await env.DB.prepare("UPDATE invites SET expires_at = ? WHERE handle = ?").bind("2000-01-01T00:00:00.000Z", `${team}/anna`).run();
     const path = new URL(inv.invite_url as string).pathname;
     expect(await (await fetchAs(ctl, path)).text()).toContain("expired");

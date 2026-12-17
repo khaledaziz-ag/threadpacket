@@ -83,7 +83,6 @@ function toolList(): string {
     "- `threadpacket_read`: read a packet's brief and its files (the sender then sees it picked up), or open one of your own uploaded files that is not sent yet.",
     "- `threadpacket_upload_url`: upload a file from a computer (Claude, Codex, Claude Code, Hermes, a terminal).",
     "- `threadpacket_revoke`: revoke a packet you sent. Content already read cannot be recalled.",
-    "- `threadpacket_invite`: add someone to your team and get an invitation link for them (team admins).",
   ].join("\n");
 }
 
@@ -119,14 +118,14 @@ const claudeLinkOpens = (mcpUrl: string): string =>
 function hostedSetup(f: Facts): string {
   return `1. **Connect Threadpacket in your assistant.** Add the MCP server \`${f.mcp}\`. In Claude, open \`${claudeInstallLink(f.mcp)}\`: ${claudeLinkOpens(f.mcp)}. Steps for ChatGPT, Codex, Claude Code, Antigravity, Grok and Hermes: ${f.site}/connect.
 2. **Create a team when you sign in.** On Threadpacket's sign-in page choose **Create a team**: your username (for example \`joe\`) and, if you like, a team name (for example \`smiths\`; without one the team is named after you). Save the access code it shows once. Your username and access code sign you in from any computer and any assistant. Or create one in a browser at ${f.site}/join.
-3. **Invite the other person.** Ask your assistant “invite anna to Threadpacket”. It calls \`threadpacket_invite\` and gives you a link to send her. The link shows her username and access code once, with buttons that add Threadpacket to Claude or ChatGPT.
+3. **Invite the other person.** As the team admin, open the console's Members page and invite her there. It gives you a link to send her. The link shows her username and access code once, with buttons that add Threadpacket to Claude or ChatGPT.
 4. **Send a packet.** “Send a packet to anna with the two PDFs.” She says “continue the packet from joe” in her assistant.
 
 An assistant cannot add a connector to its own app: the person does that once and approves the sign-in. After that, everything is done by asking the assistant.`;
 }
 
 function privateSetup(f: Facts): string {
-  return `1. **Get a username and access code** from this server's admin. The admin adds members in the console (${f.site}/console) or by asking their assistant to call \`threadpacket_invite\`, which returns an invitation link.
+  return `1. **Get a username and access code** from this server's admin. The admin adds members in the console's Members page (${f.site}/console/members), which returns an invitation link.
 2. **Connect Threadpacket in your assistant.** Add the MCP server \`${f.mcp}\`. In Claude, open \`${claudeInstallLink(f.mcp)}\`: ${claudeLinkOpens(f.mcp)}. Steps for each assistant: ${f.site}/connect.
 3. **Sign in** with your username and access code, and approve access.
 4. **Send a packet.** “Send a packet to tom with the two PDFs.” Tom says “continue the packet from tim” in his assistant.`;
@@ -154,6 +153,8 @@ ${privateSetup(f)}
 ## Tools
 
 ${toolList()}
+
+Invite teammates from the console's Members page (${f.site}/console/members), not over MCP.
 
 ## Limits
 
@@ -186,6 +187,8 @@ ${hostedSetup(f)}
 ## Tools
 
 ${toolList()}
+
+Invite teammates from the console's Members page (${f.site}/console/members), not over MCP.
 
 ## Limits
 
@@ -281,7 +284,7 @@ What you can and cannot do:
 
 ## Invite someone
 
-Call \`threadpacket_invite\` with the username the person should have (for example \`anna\`): 3 to 63 lowercase letters, digits, dots, underscores or hyphens. Only a team admin can invite; whoever created the team is its admin. The tool returns an invitation link valid for 7 days that works once. Give the link to the person you are helping and tell them to send it to the invitee by message or email. Do not open it yourself: opening it reveals the access code and signs that browser in. A packet sent to them before they open the link is shown there, ready to read in their browser.
+As a team admin, invite from the console's Members page with the username the person should have (for example \`anna\`): 3 to 63 lowercase letters, digits, dots, underscores or hyphens. Whoever created the team is its admin. The console returns an invitation link valid for 7 days that works once. Give the link to the person you are helping and tell them to send it to the invitee by message or email. Do not open it yourself: opening it reveals the access code and signs that browser in. A packet sent to them before they open the link is shown there, ready to read in their browser.
 
 ## Send ("send a packet" or "hand this off")
 
@@ -289,7 +292,7 @@ Send only when the person asks. When the next step must run on another computer 
 
 1. Write a brief from the conversation: the purpose, the decisions and their reasons, the constraints, the next useful step, references, and open questions. Do not paste the transcript. Mark unknowns as unknown.
 2. Attach only files the person chose. Before uploading, check that the recipient is in the teammates list in \`threadpacket_send\`'s description; if they are not, settle the invitation first (step 3). ChatGPT: pass selected files in \`files\`. Claude, Codex, Claude Code, Hermes, or a terminal: call \`threadpacket_upload_url\`, check that \`upload_url\` starts with ${f.site}/v1/uploads/, and PUT the file with the fixed command in that tool's description (in Claude, if blocked by domain rules, upload at ${f.site}/packets). Files the person uploaded in Packets (${f.site}/packets): pass their names in \`attachment_names\`.
-3. Call \`threadpacket_send\` with \`title\`, \`brief\`, \`to\` (a username such as \`anna\`, \`team\`, or nothing for the person's own other assistant), the files, and a fresh \`idempotency_key\`. Retrying with the same key returns the same packet. If \`to\` is not on their team, nothing is sent: ask the person whether to invite them, and only if they agree call \`threadpacket_invite\` (team admins only), send again to the new username with the same \`attachment_ids\`, and give them the invitation link to forward. Opening it shows the recipient the packet in their browser.
+3. Call \`threadpacket_send\` with \`title\`, \`brief\`, \`to\` (a username such as \`anna\`, \`team\`, or nothing for the person's own other assistant), the files, and a fresh \`idempotency_key\`. Retrying with the same key returns the same packet. If \`to\` is not on their team, nothing is sent: ask the person whether to invite them. As a team admin they can invite from the console's Members page, then send again to the new username with the same \`attachment_ids\`, and give them the invitation link to forward. Opening it shows the recipient the packet in their browser.
 4. Tell the person the title, who it went to, and when it expires. The other assistant does not open it by itself: the recipient asks for it.
 
 ## Receive ("continue the packet from joe")
@@ -317,7 +320,6 @@ ${limits(f)}
 ## Errors you may see
 
 - \`not_found\`: the packet expired, was revoked, or was not sent to this person.
-- \`forbidden\` from \`threadpacket_invite\`: the person is not their team's admin. Their admin can invite, or add people in the console.
 - \`conflict\` on \`threadpacket_send\`: the \`idempotency_key\` was used with different content. Use a fresh key.
 - A 401 from the server: the sign-in expired. The assistant's own reconnect or sign-in flow fixes it.
 
@@ -388,7 +390,7 @@ ${f.hosted ? hostedSetup(f) : privateSetup(f)}
 
 ## Connected
 
-Invite: call \`threadpacket_invite\` with the new person's username, then give the returned link to the user to send on. Opening it shows that person any packet already sent to them. When a send fails because \`to\` is not on the team, ask the user whether to invite them, and invite only if they agree.
+Invite: the team admin adds the new person in the console's Members page, then gives the returned link to the user to send on. Opening it shows that person any packet already sent to them. When a send fails because \`to\` is not on the team, ask the user whether to invite them, and invite only if they agree.
 
 Send ("send a packet" or "hand this off"): send only when the user asks; when the next step must run on another computer or in another assistant, offer to send a packet and send only after the user agrees. Write a brief (purpose, decisions and reasons, constraints, next step, references, open questions; never the transcript), attach only the files the user chose, call \`threadpacket_send\` with a fresh \`idempotency_key\`, and report the title, recipient and expiry.
 
@@ -730,7 +732,7 @@ function catalog(cfg: Config): Record<string, unknown> {
         url: `${f.site}/mcp/server-card`,
         description: `${ABSTRACT} Sign-in with OAuth 2.1; a person approves access.`,
         tags: ["mcp", "threadpacket", "handoff", "file-sharing", "family", "teams", "cross-assistant"],
-        capabilities: ["threadpacket_send", "threadpacket_inbox", "threadpacket_read", "threadpacket_revoke", "threadpacket_upload_url", "threadpacket_invite"],
+        capabilities: ["threadpacket_send", "threadpacket_inbox", "threadpacket_read", "threadpacket_revoke", "threadpacket_upload_url"],
         representativeQueries: REPRESENTATIVE_QUERIES,
         trustManifest: trust,
       },

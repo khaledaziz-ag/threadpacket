@@ -19,7 +19,27 @@ export interface Env {
    */
   THREADPACKET_SETUP_CODE?: string;
   MAX_ATTACHMENT_BYTES?: string;
+  /** Files one account may hold outside packets at once. Default 10; tests raise it. */
+  MAX_UNSENT_FILES?: string;
   IMPORT_HOST_ALLOWLIST?: string;
+  /** Bytes one account may keep live (unsent, or in a packet that has not expired); 0 = no cap. Default 200 MiB. */
+  ACCOUNT_STORAGE_BYTES?: string;
+  /**
+   * "off" disables every console/admin page: no /console, no admin actions. The packet pages and the member's own
+   * Packets page remain. Default: on.
+   */
+  CONSOLE_ADMIN?: string;
+  /**
+   * Comma-separated https hosts dynamic client registration may return to, besides loopback and the hosted
+   * assistants observed in the wild (claude.ai, chatgpt.com). Empty: only those defaults.
+   */
+  DCR_REDIRECT_ALLOWLIST?: string;
+  /** Registrations one address may make in an hour. Empty: 10 (private) or 100 (control). */
+  DCR_PER_IP_PER_HOUR?: string;
+  /** JSON map of member handle -> allowed MCP tool names. Empty: the built-in policy (fleet-bridge restricted). */
+  MCP_TOOL_ALLOWLIST?: string;
+  /** The git commit this build was deployed from, reported by /healthz next to the Worker version id. */
+  GIT_COMMIT_SHA?: string;
   /**
    * "control" only on the hosted service (threadpacket.com): the homepage, /join, a console per team, the
    * operator's tracking dashboard. Anything else: a private install, which serves its console and
@@ -75,6 +95,20 @@ export interface Config {
   teamsPerIpPerDay: number;
   /** OAuth clients the whole service registers in an hour; 0 = no cap. */
   clientRegistrationsPerHour: number;
+  /** OAuth clients one address registers in an hour; 0 = no cap. */
+  clientRegistrationsPerIpPerHour: number;
+  /** https hosts dynamic client registration may return to. Loopback and known hosted callbacks are always allowed. */
+  dcrRedirectAllowlist: string[];
+  /** Bytes one account may keep live (unsent, or in an unexpired packet); 0 = no cap. */
+  accountStorageBytes: number;
+  /** False when CONSOLE_ADMIN=off: no console or admin action is served. */
+  consoleAdmin: boolean;
+  /** Default lifetime of a packet sent by the fleet-bridge member. */
+  fleetBridgeDefaultExpiryHours: number;
+  /** The commit this build came from, for /healthz; null when the deployer did not set it. */
+  deployedCommit: string | null;
+  /** Raw MCP_TOOL_ALLOWLIST JSON, parsed per member in src/domain/policy.ts. */
+  mcpToolAllowlist: string | undefined;
   /** False while THREADPACKET_SIGNUPS=closed: no new teams. */
   signupsOpen: boolean;
   publicUrl: string;
@@ -141,7 +175,9 @@ export function configFrom(env: Env, requestOrigin = ""): Config {
   }
   const hour = 3_600_000;
   const control = (env.THREADPACKET_MODE ?? "").trim().toLowerCase() === "control";
-  const attachmentBound = Number(env.MAX_ATTACHMENT_BYTES) || 25 * 1024 * 1024;
+  const attachmentBound = Number(env.MAX_ATTACHMENT_BYTES) || 10 * 1024 * 1024;
+  const accountBound = env.ACCOUNT_STORAGE_BYTES === undefined ? 200 * 1024 * 1024 : Number(env.ACCOUNT_STORAGE_BYTES) || 0;
+  const perIpDefault = control ? 100 : 10;
   return {
     mode: control ? "control" : "private",
     tenantMembersCap: control ? 10 : 0,
@@ -150,6 +186,13 @@ export function configFrom(env: Env, requestOrigin = ""): Config {
     serviceStorageBytes: control ? 8 * 1024 * 1024 * 1024 : 0,
     teamsPerIpPerDay: control ? 5 : 0,
     clientRegistrationsPerHour: control ? 1000 : 60,
+    clientRegistrationsPerIpPerHour: env.DCR_PER_IP_PER_HOUR === undefined ? perIpDefault : Number(env.DCR_PER_IP_PER_HOUR) || 0,
+    dcrRedirectAllowlist: list(env.DCR_REDIRECT_ALLOWLIST).map((h) => h.toLowerCase()),
+    accountStorageBytes: accountBound,
+    consoleAdmin: (env.CONSOLE_ADMIN ?? "").trim().toLowerCase() !== "off",
+    fleetBridgeDefaultExpiryHours: 24 * 7,
+    deployedCommit: env.GIT_COMMIT_SHA?.trim() || null,
+    mcpToolAllowlist: env.MCP_TOOL_ALLOWLIST,
     signupsOpen: !(control && (env.THREADPACKET_SIGNUPS ?? "").trim().toLowerCase() === "closed"),
     publicUrl,
     mcpResource,
@@ -163,7 +206,7 @@ export function configFrom(env: Env, requestOrigin = ""): Config {
     maxBriefChars: 64_000,
     maxTitleChars: 200,
     maxAttachmentsPerPacket: 10,
-    maxUnsentFilesPerOwner: 50,
+    maxUnsentFilesPerOwner: env.MAX_UNSENT_FILES === undefined ? 10 : Number(env.MAX_UNSENT_FILES) || 0,
     cleanupBatch: 200,
     cleanupRounds: 5,
     // The hosted service keeps packets shorter than a private install: it stores everyone's files.

@@ -141,11 +141,13 @@ describe("sign-in", () => {
     expect((await post("/login", { handle: a.handle, access_code: a.code }, { origin: "https://evil.example" })).status).toBe(403);
     expect((await post("/login", { handle: a.handle, access_code: a.code }, { origin: "" })).status).toBe(403);
 
+    // v2: five wrong codes lock the handle itself, so rotating addresses does not help an attacker.
     const from = ip();
-    for (let i = 0; i < 10; i++) expect((await post("/login", { handle: a.handle, access_code: "nope-nope" }, { "cf-connecting-ip": from })).status).toBe(401);
+    for (let i = 0; i < 4; i++) expect((await post("/login", { handle: a.handle, access_code: "nope-nope" }, { "cf-connecting-ip": from })).status).toBe(401);
+    expect((await post("/login", { handle: a.handle, access_code: "nope-nope" }, { "cf-connecting-ip": from })).status).toBe(429);
     const limited = await post("/login", { handle: a.handle, access_code: a.code }, { "cf-connecting-ip": from });
     expect(limited.status).toBe(429);
-    expect(limited.headers.get("retry-after")).toBe("600");
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 
   it("refuses a change without the session's CSRF value or from another origin, and signs out everywhere", async () => {

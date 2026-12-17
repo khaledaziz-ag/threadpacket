@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { env } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 import { createApp } from "../src/app";
 import { upsertMember } from "../src/auth/builtin";
+import { resetTokensValidAfterCache } from "../src/auth/verify";
 import { base64url } from "../src/domain/ids";
 import { ORIGIN } from "./helpers";
 
@@ -139,9 +140,13 @@ describe("built-in Worker OAuth 2.1 server (zero external IdP)", () => {
       bEnv,
     );
     expect(tokenRes.status).toBe(200);
-    const tokens = (await tokenRes.json()) as { access_token: string; refresh_token: string };
+    const tokens = (await tokenRes.json()) as { access_token: string; refresh_token: string; expires_in: number };
     expect(tokens.access_token).toBeTruthy();
     expect(tokens.refresh_token).toMatch(/^hr_/);
+    // v2: access tokens live one hour, not eight.
+    expect(tokens.expires_in).toBe(3600);
+    const claims = JSON.parse(atob(tokens.access_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { iat: number; exp: number };
+    expect(claims.exp - claims.iat).toBe(3600);
 
     const replayCode = await app.fetch(
       new Request(`${ORIGIN}/oauth/token`, {
@@ -223,5 +228,35 @@ describe("built-in Worker OAuth 2.1 server (zero external IdP)", () => {
       bEnv,
     );
     expect(reuseRefresh.status).toBe(400);
+
+    // v2: the reuse revoked the whole family, and marked every access token issued before now as stale.
+    const reuseRotated = await app.fetch(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: rotated.refresh_token,
+          client_id: client.client_id,
+        }),
+      }),
+      bEnv,
+    );
+    expect(reuseRotated.status).toBe(400);
+    const mark = await env.DB.prepare("SELECT tokens_valid_after FROM members WHERE handle = ?").bind("tom").first<{ tokens_valid_after: string | null }>();
+    expect(mark?.tokens_valid_after).toBeTruthy();
+
+    // The 30 s per-isolate cache may still hold the pre-revocation value; a fresh isolate starts clean.
+    resetTokensValidAfterCache();
+    const staleUse = await app.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${rotated.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/list", params: {} }),
+      }),
+      bEnv,
+      createExecutionContext(),
+    );
+    expect(staleUse.status).toBe(401);
   });
 });

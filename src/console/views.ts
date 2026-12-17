@@ -466,6 +466,7 @@ const AUDIT: Record<string, string> = {
   member_remove: "removed member",
   disconnect: "disconnected an assistant of",
   cleanup: "ran cleanup",
+  signing_key_rotate: "rotated the signing key",
   delete_team: "deleted team",
   join: "sign-up",
   team_internal: "marked internal: team",
@@ -507,6 +508,12 @@ export function opsPage(v: Viewer, cfg: Config, d: OpsData, note: string | null)
       ["packets expire", `after ${days(cfg.defaultExpiryHours)} by default (at most ${days(cfg.maxExpiryHours)})`],
       ["imports", cfg.importHostAllowlist.length ? `<span class="mono">${esc(cfg.importHostAllowlist.join(", "))}</span>` : `<span class="muted">any public host</span>`],
     ])}
+  </div>`;
+
+  const security = `<div class="panel">
+    <div class="head" style="gap:8px"><div class="t">Signing key</div><div class="grow"></div>
+      <form method="post" action="/console/ops/rotate-signing-key" class="inline" onsubmit="return confirm('Rotate the signing key? Access tokens signed with the old key stop working within the hour, and every assistant signs in again.')">${csrfField(v)}<button type="submit" class="btn sm">Rotate signing key</button></form></div>
+    <div class="small muted">A new ES256 key signs new tokens; the old public key stays published until its tokens expire (one hour). Refused when OAUTH_SIGNING_JWK is set: replace that secret instead.</div>
   </div>`;
 
   const database = `<div class="panel">
@@ -584,6 +591,7 @@ export function opsPage(v: Viewer, cfg: Config, d: OpsData, note: string | null)
     `${head("Ops", "deployment, database, cleanup · hover a time for UTC")}
 ${flash(note)}
 <section class="grid2 even">${deployment}${database}</section>
+${security}
 <section class="grid2 wide">${cleanups}<div class="panel scroll"><div class="t">Files in storage</div>${files}<div class="small muted">ready = uploaded and checked; staging = upload not finished (removed after 24 h); failed = refused.</div></div></section>
 ${problems}
 ${audit}`,

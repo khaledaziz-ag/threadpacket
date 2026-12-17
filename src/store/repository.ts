@@ -130,6 +130,8 @@ export interface Repository {
    * expired or been revoked. Files of a dead packet wait a week for cleanup but no longer count.
    */
   teamLiveBytes(tenant: string, nowIso: string): Promise<number>;
+  /** Bytes of one account's live files, on the same terms (per-account quota). */
+  ownerLiveBytes(owner: string, nowIso: string): Promise<number>;
   /** Bytes of every stored file, of every team, whether live or waiting for cleanup. */
   storedBytes(): Promise<number>;
   /** This owner's ready, free attachments that no packet links, newest first. */

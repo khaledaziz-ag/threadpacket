@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Variables } from "../app";
 import type { Env } from "../env";
-import { refusedSubject, signInMember } from "../auth/builtin";
+import { refusedSubject, signInWithLockout } from "../auth/builtin";
 import { recordEvent } from "../store/events";
 import { CONSOLE_HEADERS, document, esc, flowHeader, problemPage, type Html } from "../console/html";
 import { hasAdmin } from "../console/routes";
@@ -104,7 +104,17 @@ export function loginRoutes(): Hono<{ Bindings: Env; Variables: Variables }> {
     if (!(await loginAllowed(db, c.req.header("cf-connecting-ip")))) {
       return page(loginPage(await view(c, { error: "Too many attempts. Try again in 10 minutes.", handle, add, next })), 429, { "retry-after": "600" });
     }
-    const identity = await signInMember(db, handle, str(form.access_code));
+    const attempt = await signInWithLockout(db, handle, str(form.access_code));
+    if (attempt.state.locked) {
+      await recordEvent(db, { kind: "web", name: "login", subject: refusedSubject(cfg, handle), outcome: "refused" }, { unauthenticated: true });
+      const wait = attempt.state.retryAfter;
+      return page(
+        loginPage(await view(c, { error: `Too many wrong codes for that username. Try again in ${wait >= 120 ? `${Math.ceil(wait / 60)} minutes` : `${wait} seconds`}.`, handle, add, next })),
+        429,
+        { "retry-after": String(wait) },
+      );
+    }
+    const identity = attempt.identity;
     const cookie = identity ? await startSession(db, identity, header) : null;
     if (!cookie || !identity) {
       await recordEvent(db, { kind: "web", name: "login", subject: refusedSubject(cfg, handle), outcome: "refused" }, { unauthenticated: true });

@@ -6,7 +6,7 @@ import { base64url } from "../src/domain/ids";
 import { TEAM_CHECK_SCRIPT } from "../src/http/team-check";
 import { createTeam } from "../src/domain/teams";
 import { configFrom } from "../src/env";
-import { ORIGIN, call, errorText, expectOk, token } from "./helpers";
+import {ORIGIN, call, errorText, expectOk, token, inviteOverConsole} from "./helpers";
 
 /**
  * Sign-up on the hosted service: a new username needs 3 characters, and both "Create a team" forms (/join and
@@ -171,9 +171,9 @@ describe("invitations", () => {
     const team = `fam-${uid()}`;
     await seedTeam(team, "joe");
     const joe = await token(`${team}/joe`);
-    expect(errorText(await call(joe, "threadpacket_invite", { username: "al" }))).toContain("3 to 63");
+    expect(errorText(await inviteOverConsole(joe, "al"))).toContain("3 to 63");
     await env.DB.prepare("INSERT INTO members (handle, code_salt, code_hash, created_at) VALUES (?, 's', 'h', ?)").bind(`${team}/al`, new Date().toISOString()).run();
-    expect(expectOk(await call(joe, "threadpacket_invite", { username: "al" }))).toMatchObject({ username: "al" });
+    expect(expectOk(await inviteOverConsole(joe, "al"))).toMatchObject({ username: "al" });
   });
 });
 

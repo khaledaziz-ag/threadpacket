@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import worker from "../src/index";
 import { base64url } from "../src/domain/ids";
-import { ORIGIN, call, expectOk, token } from "./helpers";
+import {ORIGIN, call, expectOk, token, inviteOverConsole} from "./helpers";
 
 /**
  * The hosted story, page by page. joe starts on the homepage, adds Threadpacket to his assistant, creates the team
@@ -99,7 +99,7 @@ describe("the hosted story: joe and anna", () => {
 
     // joe's assistant invites anna; her link names joe and tells her what to say.
     const joeToken = await token(`${team}/joe`);
-    const invite = expectOk(await call(joeToken, "threadpacket_invite", { username: "anna" }));
+    const invite = expectOk(await inviteOverConsole(joeToken, "anna"));
     const path = new URL(invite.invite_url as string).pathname;
     const preview = await text(path);
     expect(preview).toContain("joe invited you.");
