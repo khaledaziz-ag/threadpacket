@@ -34,7 +34,7 @@ export interface Env {
    * assistants observed in the wild (claude.ai, chatgpt.com). Empty: only those defaults.
    */
   DCR_REDIRECT_ALLOWLIST?: string;
-  /** Registrations one address may make in an hour. Empty: 10 (private) or 100 (control). */
+  /** Registrations one address may make in an hour. Empty: 60 (private) or 100 (control), in step with the service-wide cap. */
   DCR_PER_IP_PER_HOUR?: string;
   /** JSON map of member handle -> allowed MCP tool names. Empty: the built-in policy (fleet-bridge restricted). */
   MCP_TOOL_ALLOWLIST?: string;
@@ -177,7 +177,7 @@ export function configFrom(env: Env, requestOrigin = ""): Config {
   const control = (env.THREADPACKET_MODE ?? "").trim().toLowerCase() === "control";
   const attachmentBound = Number(env.MAX_ATTACHMENT_BYTES) || 10 * 1024 * 1024;
   const accountBound = env.ACCOUNT_STORAGE_BYTES === undefined ? 200 * 1024 * 1024 : Number(env.ACCOUNT_STORAGE_BYTES) || 0;
-  const perIpDefault = control ? 100 : 10;
+  const perIpDefault = control ? 100 : 60;
   return {
     mode: control ? "control" : "private",
     tenantMembersCap: control ? 10 : 0,
