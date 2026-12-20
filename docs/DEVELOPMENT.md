@@ -18,9 +18,10 @@ npm run dev        # http://localhost:8787
 
 With `THREADPACKET_ENV=dev`, the tokens in `DEV_TOKENS` are accepted as bearer tokens on requests to
 localhost. This exists only for the local server and the MCP Inspector; production ignores `DEV_TOKENS`.
+Export one of the `DEV_TOKENS` keys as `THREADPACKET_TOKEN` for the example below (never inline a token here):
 
 ```sh
-curl -s http://localhost:8787/mcp -H 'authorization: Bearer dev-alice' \
+curl -s http://localhost:8787/mcp -H "authorization: Bearer $THREADPACKET_TOKEN" \
   -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
